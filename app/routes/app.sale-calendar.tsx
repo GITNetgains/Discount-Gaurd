@@ -106,6 +106,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     if (intent === "save") {
       const sales: SaleToSave[] = JSON.parse(String(formData.get("sales") ?? "[]"));
       await replaceSales(shop, sales);
+      await prisma.saleSettings.update({ where: { shop }, data: { needsReorder: true } });
       await log(shop, `Uploaded sheet with ${sales.length} sales.`);
       return { intent, ok: true, message: await syncAfterChange(admin, shop) };
     }
@@ -175,6 +176,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           },
         });
         await log(shop, `Added sale "${name}" (${products.length} products): ${range}.`);
+        await prisma.saleSettings.update({ where: { shop }, data: { needsReorder: true } });
         return { intent, ok: true, message: await syncAfterChange(admin, shop) };
       }
 
@@ -202,6 +204,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         sale.startsAt?.getTime() !== startsAt?.getTime() || sale.endsAt?.getTime() !== endsAt?.getTime();
       if (datesChanged) await log(shop, `Dates changed for "${name}": ${range}.`);
       if (productsChanged) await log(shop, `Products updated for "${name}" (${products.length} products).`);
+      if (datesChanged || productsChanged) {
+        await prisma.saleSettings.update({ where: { shop }, data: { needsReorder: true } });
+      }
       return { intent, ok: true, message: await syncAfterChange(admin, shop) };
     }
 
@@ -210,6 +215,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       const sale = await prisma.sale.findFirst({ where: { id, shop } });
       if (!sale) return { intent, error: "Sale not found." };
       await prisma.sale.delete({ where: { id } });
+      await prisma.saleSettings.update({ where: { shop }, data: { needsReorder: true } });
       await log(shop, `Deleted sale "${sale.name}".`);
       return { intent, ok: true, message: await syncAfterChange(admin, shop) };
     }
@@ -373,6 +379,9 @@ export default function SaleCalendar() {
       return;
     }
     if (data.message) shopify.toast.show(data.message);
+    if (data.intent === "sync" || data.intent === "saveSale" || data.intent === "save" || data.intent === "setCollection") {
+      revalidator.revalidate();
+    }
     if (data.intent === "saveSale") overlay("sale-modal")?.hideOverlay();
     if (data.intent === "deleteSale") overlay("delete-modal")?.hideOverlay();
     if (data.intent === "save") {
@@ -654,6 +663,11 @@ export default function SaleCalendar() {
               </s-button>
             </s-stack>
           </s-stack>
+        </s-banner>
+      )}
+      {!noCollection && settings.lastSyncMessage && !lastSyncFailed && (
+        <s-banner tone="info" heading="Collection sync status">
+          {settings.lastSyncMessage}
         </s-banner>
       )}
       {!noCollection && lastSyncFailed && (

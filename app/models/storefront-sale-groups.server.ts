@@ -5,7 +5,7 @@ import { unauthenticated } from "../shopify.server";
 export const SALE_PRODUCT_HANDLES = `#graphql
   query SaleCalendarStorefrontProducts($ids: [ID!]!) {
     nodes(ids: $ids) {
-      ... on Product { id handle onlineStoreUrl }
+      ... on Product { id handle }
     }
   }
 `;
@@ -62,10 +62,13 @@ async function saleHandles(admin: Admin, groups: ReturnType<typeof liveSaleGroup
   const ids = groups.flatMap((group) => group.productIds);
   const handles = new Map<string, string>();
   for (let index = 0; index < ids.length; index += 100) {
-    const data = await graphql<{ nodes: ({ id: string; handle: string; onlineStoreUrl: string | null } | null)[] }>(
+    const data = await graphql<{ nodes: ({ id: string; handle: string } | null)[] }>(
       admin, SALE_PRODUCT_HANDLES, { ids: ids.slice(index, index + 100) });
     for (const product of data.nodes ?? []) {
-      if (product?.onlineStoreUrl) handles.set(product.id, product.handle);
+      // onlineStoreUrl can be null even when the product has a valid handle
+      // (for example before the Online Store channel is fully published).
+      // Keep the handle so an active sale group is not silently discarded.
+      if (product?.handle) handles.set(product.id, product.handle);
     }
   }
   return groups.map((group) => ({

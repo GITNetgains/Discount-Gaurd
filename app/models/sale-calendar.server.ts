@@ -590,12 +590,16 @@ export async function syncShop(admin: Admin, shop: string, now = new Date()): Pr
     const removed = ordered.length ? toRemove.length : current.length;
     const changed = added > 0 || removed > 0;
 
-    let needsReorder = settings.needsReorder || changed;
+    // Reconcile the collection sort mode too: the sort setting may be changed
+    // outside the app even when the sale product membership itself is current.
+    let needsReorder = settings.needsReorder || changed || collection.sortOrder !== "MANUAL";
     let reorderNote = "";
+    let reordered = false;
     if (settings.reorder && needsReorder && ordered.length) {
       try {
         await reorder(admin, collection, ordered);
         needsReorder = false;
+        reordered = true;
       } catch (error) {
         // New products can take a moment to appear in the collection; retry next run.
         reorderNote = ` Ordering will retry: ${error instanceof Error ? error.message : error}`;
@@ -606,13 +610,15 @@ export async function syncShop(admin: Admin, shop: string, now = new Date()): Pr
 
     const message = changed
       ? `Added ${added}, removed ${removed}. Live: ${liveSales.join(", ") || "none"}.${reorderNote}`
-      : `No changes. Live: ${liveSales.join(", ") || "none"}.${reorderNote}`;
+      : reordered
+        ? `Reordered live sale products. Live: ${liveSales.join(", ") || "none"}.${reorderNote}`
+        : `No changes. Live: ${liveSales.join(", ") || "none"}.${reorderNote}`;
 
     await prisma.saleSettings.update({
       where: { shop },
       data: { sourceId, needsReorder, lastSyncAt: now, lastSyncMessage: message },
     });
-    if (changed || reorderNote) await log(shop, message);
+    if (changed || reordered || reorderNote) await log(shop, message);
     return { added, removed, live: liveSales, message };
   } catch (error) {
     const message = `Sync failed: ${error instanceof Error ? error.message : String(error)}`;

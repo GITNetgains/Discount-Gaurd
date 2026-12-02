@@ -6,6 +6,7 @@ import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import {
+  collectionProducts,
   detachCollection,
   getSettings,
   listSales,
@@ -85,6 +86,21 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     if (intent === "scan") {
       const cursor = String(formData.get("cursor") ?? "") || null;
       return { intent, ...(await scanCatalogChunk(admin, cursor)) };
+    }
+
+    if (intent === "collectionProducts") {
+      // Read-only: lists the products of the picked collections for the sale form.
+      const ids: unknown = JSON.parse(String(formData.get("collectionIds") ?? "[]"));
+      if (!Array.isArray(ids) || !ids.length) return { intent, error: "Choose a collection." };
+      const valid = ids.filter((id): id is string => typeof id === "string" && /^gid:\/\/shopify\/Collection\/\d+$/.test(id));
+      const results = [];
+      for (const id of valid) results.push(await collectionProducts(admin, id));
+      return {
+        intent,
+        collectionProducts: results.flatMap((r) => r.products),
+        collectionTitles: results.map((r) => r.title),
+        collectionSoldOut: results.reduce((n, r) => n + r.soldOut, 0),
+      };
     }
 
     if (intent === "save") {
@@ -217,6 +233,9 @@ type ActionData = {
   fileName?: string;
   rows?: CatalogRow[];
   nextCursor?: string | null;
+  collectionProducts?: { id: string; title: string }[];
+  collectionTitles?: string[];
+  collectionSoldOut?: number;
 };
 
 const STATUS_LABEL: Record<SaleStatus, string> = {
@@ -538,6 +557,44 @@ export default function SaleCalendar() {
     const added = picked.filter((p) => !keptIds.has(p.id)).map((p) => ({ id: p.id, title: p.title }));
     setEditing({ ...editing, products: [...kept, ...added] });
   };
+
+  // Collection picker: appends every product of the picked collections
+  // (skipping ones already in the sale), in each collection's own order.
+  const collectionFetcher = useFetcher<ActionData>();
+  const pickCollections = async () => {
+    if (!editing) return;
+    const picked = (await shopify.resourcePicker({
+      type: "collection",
+      action: "add",
+      multiple: true,
+    })) as { id: string }[] | undefined;
+    if (!picked?.length) return;
+    collectionFetcher.submit(
+      { intent: "collectionProducts", collectionIds: JSON.stringify(picked.map((c) => c.id)) },
+      { method: "post" },
+    );
+  };
+  const lastCollection = useRef<ActionData | undefined>(undefined);
+  useEffect(() => {
+    const data = collectionFetcher.data;
+    if (collectionFetcher.state !== "idle" || !data || data === lastCollection.current) return;
+    lastCollection.current = data;
+    if (data.error) {
+      shopify.toast.show(data.error, { isError: true });
+      return;
+    }
+    if (!editing) return;
+    const incoming = data.collectionProducts ?? [];
+    const have = new Set(editing.products.map((p) => p.id));
+    const added = incoming.filter((p) => !have.has(p.id) && have.add(p.id));
+    setEditing({ ...editing, products: [...editing.products, ...added] });
+    shopify.toast.show(
+      `Added ${added.length} product${added.length === 1 ? "" : "s"} from ${(data.collectionTitles ?? []).join(", ")}` +
+        (incoming.length > added.length ? ` · ${incoming.length - added.length} already in the sale` : "") +
+        (data.collectionSoldOut ? ` · ${data.collectionSoldOut} sold out skipped` : ""),
+    );
+  }, [collectionFetcher.state, collectionFetcher.data, shopify, editing]);
+  const loadingCollection = collectionFetcher.state !== "idle";
 
   const moveProduct = (index: number, delta: number) => {
     if (!editing) return;
@@ -1016,9 +1073,14 @@ export default function SaleCalendar() {
             <s-divider />
             <s-stack direction="inline" gap="small-200" alignItems="center" justifyContent="space-between">
               <s-text type="strong">Products ({editing.products.length})</s-text>
-              <s-button icon="product" onClick={pickProducts}>
-                {editing.products.length ? "Add / remove products" : "Choose products"}
-              </s-button>
+              <s-stack direction="inline" gap="small-200">
+                <s-button icon="collection" onClick={pickCollections} loading={loadingCollection || undefined}>
+                  Add collection
+                </s-button>
+                <s-button icon="product" onClick={pickProducts}>
+                  {editing.products.length ? "Add / remove products" : "Choose products"}
+                </s-button>
+              </s-stack>
             </s-stack>
             {editing.products.length === 0 ? (
               <s-text color="subdued">No products yet. They show in the store in this order.</s-text>

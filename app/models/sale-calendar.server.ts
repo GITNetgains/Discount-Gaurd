@@ -217,6 +217,54 @@ export async function scanCatalogChunk(admin: Admin, startCursor: string | null)
 }
 
 // ---------------------------------------------------------------------------
+// Collection products (used to add a whole collection to a sale)
+
+const COLLECTION_PRODUCTS = `#graphql
+  query SaleCalendarCollectionProducts($id: ID!, $cursor: String) {
+    collection(id: $id) {
+      title
+      products(first: 250, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id title tracksInventory totalInventory }
+      }
+    }
+  }
+`;
+
+const MAX_COLLECTION_PAGES = 40; // up to 10,000 products per collection
+
+// Reads a collection's products in the collection's own order, leaving out
+// sold-out ones (inventory tracked and nothing left in stock). Read-only.
+export async function collectionProducts(admin: Admin, collectionId: string) {
+  const products: { id: string; title: string }[] = [];
+  let soldOut = 0;
+  let title = "";
+  let cursor: string | null = null;
+  for (let page = 0; page < MAX_COLLECTION_PAGES; page += 1) {
+    const data: {
+      collection: {
+        title: string;
+        products: {
+          pageInfo: { hasNextPage: boolean; endCursor: string | null };
+          nodes: { id: string; title: string; tracksInventory: boolean; totalInventory: number | null }[];
+        };
+      } | null;
+    } = await gql(admin, COLLECTION_PRODUCTS, { id: collectionId, cursor });
+    if (!data.collection) throw new Error("Collection not found.");
+    title = data.collection.title;
+    for (const p of data.collection.products.nodes) {
+      if (p.tracksInventory && (p.totalInventory ?? 0) <= 0) soldOut += 1;
+      else products.push({ id: p.id, title: p.title });
+    }
+    cursor = data.collection.products.pageInfo.hasNextPage
+      ? data.collection.products.pageInfo.endCursor
+      : null;
+    if (!cursor) break;
+  }
+  return { title, products, soldOut };
+}
+
+// ---------------------------------------------------------------------------
 // Settings and storage
 
 const SHOP_TIMEZONE = `#graphql
